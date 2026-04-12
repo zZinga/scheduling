@@ -6,22 +6,42 @@ export interface WorkLog {
 
 export interface Task {
   id: string;
-  userId?: string; // New field for Firebase ownership
+  userId?: string;
   title: string;
   category: string;
   dueDate: string; // ISO Date string YYYY-MM-DD
   impact: number; // 1-10
   urgency: number; // 1-10
   effort: number; // 1-10
-  isDomino: boolean; // Renamed to "My Core" in UI
-  isBlocked: boolean; // Pre-requisite penalty
+  isDomino: boolean; // "My Core" in UI
+  isBlocked: boolean;
   isCompleted: boolean;
-  isActive: boolean; // The "Switch" state
+  isActive: boolean; // 현재 포커스 중인지 (턴테이블 연결 상태)
   createdAt: string;
-  completedAt?: string; // ISO Date string for completion time
-  totalTime: number; // Accumulated time in seconds
-  lastStartTime: number | null; // Timestamp when the current session started
-  workLogs?: WorkLog[]; // New: History of work sessions
+  completedAt?: string;
+  totalTime: number; // 누적 집중 시간 (초) — 기록용, 에너지 계산에는 미사용
+  lastStartTime: number | null;
+  workLogs?: WorkLog[];
+}
+
+// ── 월별 이벤트 보상 (월이 바뀌면 리셋) ──────────────────────
+export interface MonthlyEnergy {
+  month: string;       // YYYY-MM
+  totalEnergy: number; // 해당 월 이벤트 보상 합계 (₩)
+}
+
+// ── 에너지 보상 시스템 ────────────────────────────────────────
+// 시간 비례 대신 이벤트 기반 고정 지급
+export const ENERGY_REWARDS = {
+  SESSION_COMPLETE: 1_000,   // 턴테이블 1회 완수 (카운트다운 00:00 도달)
+  TASK_COMPLETE:    10_000,  // 할 일 완료 처리
+} as const;
+
+// 오늘 하루 에너지 상태 (localStorage persist)
+export interface TodayEnergy {
+  date: string;              // YYYY-MM-DD (날짜 바뀌면 리셋)
+  totalEnergy: number;       // 오늘 획득한 총 에너지 (₩)
+  completedSessions: number; // 오늘 완료한 뽀모도로 세션 수 (💿)
 }
 
 export interface TaskFormData {
@@ -47,3 +67,20 @@ export const COLORS = {
   border: 'rgba(24, 24, 27, 0.1)', // Subtle dark border
   switchOff: '#D4D4D8', // Zinc 300
 };
+
+// ── Electron 전역 API 정의 ─────────────────────────────────────
+declare global {
+  interface Window {
+    electronAPI?: {
+      callOpenAI: (requestBody: any) => Promise<any>;
+      syncTaskState: (activeTask: any) => void;
+      onTurnOffTask: (callback: (id: string) => void) => void;
+      openNotificationSettings: () => void;
+      syncPomodoroState: (data: any) => void;
+      syncCountdown: (timeStr: string) => void;
+      onSetCompactMode: (callback: (isCompact: boolean) => void) => void;
+      isElectron: boolean;
+      getVersion: () => Promise<string>;
+    };
+  }
+}

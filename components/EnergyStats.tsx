@@ -1,15 +1,18 @@
 
 import React, { useMemo } from 'react';
-import { Task } from '../types';
-import { Zap, TrendingUp, ChevronRight } from 'lucide-react';
+import { Task, TodayEnergy, WorkLog } from '../types';
+import { Zap, TrendingUp, ChevronRight, Trophy } from 'lucide-react';
 import { formatTime } from '../utils';
 
 interface EnergyStatsProps {
   tasks: Task[];
   onOpenBill: () => void;
+  todayEnergy?: TodayEnergy;
+  archivedWorkLogs?: WorkLog[];
+  monthlyEventRewards?: number;
 }
 
-export const EnergyStats: React.FC<EnergyStatsProps> = ({ tasks, onOpenBill }) => {
+export const EnergyStats: React.FC<EnergyStatsProps> = ({ tasks, onOpenBill, todayEnergy, archivedWorkLogs = [], monthlyEventRewards = 0 }) => {
   const [viewMode, setViewMode] = React.useState<'daily' | 'monthly'>('monthly');
   
   // Calculate dates at the start of the render to ensure consistency
@@ -31,7 +34,24 @@ export const EnergyStats: React.FC<EnergyStatsProps> = ({ tasks, onOpenBill }) =
   
   const taskConsumption: Record<string, number> = {};
 
-  tasks.forEach(task => {
+  // 삭제된 태스크의 보존된 workLogs도 함께 집계 (가상 태스크로 래핑)
+  const allTasks: Task[] = [
+    ...tasks,
+    ...(archivedWorkLogs.length > 0 ? [{
+      id: '__archived__',
+      title: '__archived__',
+      category: '',
+      dueDate: '',
+      impact: 0, urgency: 0, effort: 0,
+      isDomino: false, isBlocked: false,
+      isCompleted: true, isActive: false,
+      createdAt: new Date().toISOString(),
+      totalTime: 0, lastStartTime: null,
+      workLogs: archivedWorkLogs,
+    } as Task] : []),
+  ];
+
+  allTasks.forEach(task => {
     // Priority: Use workLogs if they exist (More accurate)
     if (task.workLogs && task.workLogs.length > 0) {
         task.workLogs.forEach(log => {
@@ -53,7 +73,10 @@ export const EnergyStats: React.FC<EnergyStatsProps> = ({ tasks, onOpenBill }) =
 
             if (isCurrent) {
                 totalSeconds += log.duration;
-                taskConsumption[task.title] = (taskConsumption[task.title] || 0) + log.duration;
+                // 삭제된 태스크(archived) 는 최대 전력 생산 집계에서 제외
+                if (task.id !== '__archived__') {
+                    taskConsumption[task.title] = (taskConsumption[task.title] || 0) + log.duration;
+                }
             }
 
             // 2. Previous Period Logic
@@ -88,8 +111,14 @@ export const EnergyStats: React.FC<EnergyStatsProps> = ({ tasks, onOpenBill }) =
 
   // Calculate "Money Saved" (1 hour = 1,000 KRW)
   const hourlyRate = 1000;
-  const moneySaved = Math.floor((totalSeconds / 3600) * hourlyRate);
+  const timeMoneySaved = Math.floor((totalSeconds / 3600) * hourlyRate);
   const prevMoneySaved = Math.floor((prevTotalSeconds / 3600) * hourlyRate);
+
+  // 이벤트 보상 (완료 +10,000₩, 세션 +1,000₩) — 일별: 오늘 / 월별: 이번 달
+  const eventReward =
+    viewMode === 'daily'   ? (todayEnergy?.totalEnergy ?? 0) :
+    viewMode === 'monthly' ? monthlyEventRewards : 0;
+  const moneySaved = timeMoneySaved + eventReward;
 
   // Find Power Hog
   let maxConsumerName = '-';
@@ -122,7 +151,7 @@ export const EnergyStats: React.FC<EnergyStatsProps> = ({ tasks, onOpenBill }) =
         if (moneySaved > prevMoneySaved) {
              return {
                 highlight: true,
-                text: `어제보다 "${diffFormatted}원" 더 많이 생산 했어요!`
+                text: `어제보다 "${diffFormatted}W" 더 많이 생산 했어요!`
             };
         } else {
             return {
@@ -135,7 +164,7 @@ export const EnergyStats: React.FC<EnergyStatsProps> = ({ tasks, onOpenBill }) =
         if (moneySaved > prevMoneySaved) {
             return {
                 highlight: true,
-                text: `지난 달보다 "${diffFormatted}원" 더 많이 생산 했어요!`
+                text: `지난 달보다 "${diffFormatted}W" 더 많이 생산 했어요!`
             };
         } else {
              return {
@@ -192,11 +221,10 @@ export const EnergyStats: React.FC<EnergyStatsProps> = ({ tasks, onOpenBill }) =
                 <div className="text-center border-b-2 border-dashed border-zinc-200 dark:border-zinc-700 pb-6 mb-6">
                     <span className="block text-zinc-400 dark:text-zinc-500 text-xs font-black tracking-[0.2em] uppercase mb-2">Total Savings</span>
                     <div className="flex items-center justify-center gap-1 text-5xl md:text-6xl font-black text-zinc-900 dark:text-white tracking-tighter">
-                        <span className="text-2xl mt-2">₩</span>
-                        {moneySaved.toLocaleString()}
+                        {moneySaved.toLocaleString()}<span className="text-2xl mt-2">W</span>
                     </div>
                     <p className="text-orange-500 font-bold text-sm mt-2">
-                        {viewMode === 'monthly' ? '이번 달 생산 가치' : '오늘 생산 가치'}
+                        {viewMode === 'monthly' ? '이번 달 생산 전력' : '오늘 생산 전력'}
                     </p>
                 </div>
 
@@ -207,19 +235,52 @@ export const EnergyStats: React.FC<EnergyStatsProps> = ({ tasks, onOpenBill }) =
                             <div className="p-2 bg-zinc-100 dark:bg-zinc-800 rounded-lg text-zinc-600 dark:text-zinc-400">
                                 <TrendingUp size={20} />
                             </div>
-                            <span className="text-base font-bold text-zinc-600 dark:text-zinc-400">총 집중 시간</span>
+                            <div>
+                                <span className="text-base font-bold text-zinc-600 dark:text-zinc-400">총 집중 시간</span>
+                                <span className="block text-xs text-zinc-400 dark:text-zinc-500">1시간 = 1,000W</span>
+                            </div>
                         </div>
-                        <span className="text-xl font-black text-zinc-800 dark:text-zinc-200 tabular-nums">
-                            {formatTime(totalSeconds)}
-                        </span>
+                        <div className="text-right">
+                            <span className="text-xl font-black text-zinc-800 dark:text-zinc-200 tabular-nums">
+                                {formatTime(totalSeconds)}
+                            </span>
+                            <span className="block text-xs font-bold text-zinc-400 tabular-nums">
+                                +{timeMoneySaved.toLocaleString()}W
+                            </span>
+                        </div>
                     </div>
+
+                    {/* 이벤트 보상 (이벤트 보상이 있을 때만 표시) */}
+                    {eventReward > 0 && (
+                        <div className="flex justify-between items-center">
+                            <div className="flex items-center gap-3">
+                                <div className="p-2 bg-orange-100 dark:bg-orange-900/30 rounded-lg text-orange-500">
+                                    <Trophy size={20} />
+                                </div>
+                                <div>
+                                    <span className="text-base font-bold text-zinc-600 dark:text-zinc-400">완료 보상</span>
+                                    <span className="block text-xs text-zinc-400 dark:text-zinc-500">세션·할일 완료</span>
+                                </div>
+                            </div>
+                            <div className="text-right">
+                                <span className="text-xl font-black text-orange-500 tabular-nums">
+                                    +{eventReward.toLocaleString()}W
+                                </span>
+                                {viewMode === 'daily' && todayEnergy && (
+                                    <span className="block text-xs font-bold text-zinc-400 tabular-nums">
+                                        {todayEnergy.completedSessions}회 세션
+                                    </span>
+                                )}
+                            </div>
+                        </div>
+                    )}
 
                     <div className="flex justify-between items-center">
                         <div className="flex items-center gap-3">
                             <div className="p-2 bg-yellow-100 dark:bg-yellow-900/30 rounded-lg text-yellow-600 dark:text-yellow-400">
                                 <Zap size={20} fill="currentColor" />
                             </div>
-                            <span className="text-base font-bold text-zinc-600 dark:text-zinc-400">최대 전력 소모</span>
+                            <span className="text-base font-bold text-zinc-600 dark:text-zinc-400">최대 전력 생산</span>
                         </div>
                         <div className="text-right">
                              <span className="block text-base font-black text-zinc-900 dark:text-white truncate max-w-[120px]">
@@ -232,36 +293,6 @@ export const EnergyStats: React.FC<EnergyStatsProps> = ({ tasks, onOpenBill }) =
                     </div>
                 </div>
 
-                {/* Character Feedback Section */}
-                <div className="mt-4 pt-4 border-t-2 border-zinc-100 dark:border-zinc-800 flex items-end gap-3">
-                    
-                    {/* Character Avatar - Grade Badge Style */}
-                    <div className="relative shrink-0 w-16 h-16 rounded-2xl overflow-hidden bg-gradient-to-br from-zinc-100 to-zinc-200 dark:from-zinc-800 dark:to-zinc-900 border-2 border-zinc-200 dark:border-zinc-700 shadow-sm flex items-center justify-center -mb-2 z-10">
-                         <img 
-                            src="https://i.ibb.co/35rCxqg3/image.png" 
-                            alt="Mascot" 
-                            className="w-full h-full object-cover scale-[1.5] origin-center translate-y-2"
-                         />
-                    </div>
-
-                    {/* Speech Bubble */}
-                    <div className={`
-                        relative flex-1 p-4 rounded-2xl text-sm font-bold shadow-sm leading-relaxed mb-0 border
-                        ${feedback.highlight 
-                            ? 'bg-orange-100 dark:bg-[#321305] text-orange-800 dark:text-orange-100 border-orange-200 dark:border-[#522008]' 
-                            : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700'}
-                    `}>
-                         {/* Seamless Tail using rotated square */}
-                         <div className={`
-                            absolute bottom-4 -left-[7px] w-3.5 h-3.5 transform rotate-45 border-l border-b
-                            ${feedback.highlight 
-                                ? 'bg-orange-100 dark:bg-[#321305] border-orange-200 dark:border-[#522008]' 
-                                : 'bg-zinc-100 dark:bg-zinc-800 border-zinc-200 dark:border-zinc-700'}
-                         `}></div>
-                         
-                         <span className="relative z-10 block">{feedback.text}</span>
-                    </div>
-                </div>
             </div>
         </div>
 

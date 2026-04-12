@@ -105,6 +105,8 @@ export const TabBoard = ({ onSendToDashboard }: TabBoardProps) => {
         }),
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(cleanFlow));
+      // 클라우드 동기화 트리거
+      window.dispatchEvent(new Event('tabboard-changed'));
     }, 1000);
   }, [nodes, edges, rfInstance]);
 

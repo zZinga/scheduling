@@ -1,8 +1,8 @@
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Plus, Moon, Sun, Menu as MenuIcon, Sparkles } from 'lucide-react';
-import { Task, TaskFormData, DEFAULT_CATEGORIES } from './types';
-import { generateId, calculatePriorityScore, trackEvent, calculateTodayEnergy } from './utils';
+import { Task, TaskFormData, DEFAULT_CATEGORIES, ENERGY_REWARDS, TodayEnergy, MonthlyEnergy, WorkLog } from './types';
+import { generateId, calculatePriorityScore, trackEvent, addEnergy, loadTodayEnergy, formatEnergy, loadMonthlyEnergy, addMonthlyEnergy, calculateTodayTimeMoney } from './utils';
 import { MultitapCard } from './components/MultitapCard';
 import { TaskDashboard } from './components/TaskDashboard';
 import { AddTaskModal } from './components/AddTaskModal';
@@ -14,9 +14,10 @@ import { Sidebar } from './components/Sidebar';
 import { auth, db } from './firebase';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { restoreFromCloud, uploadLocalToCloud, useSyncToCloud } from './firebaseSync';
 import { CrewLeaderboard } from './components/CrewLeaderboard';
 import { TabBoard } from './components/TabBoard/TabBoard';
-import { PomodoroSessionResult } from './components/PomodoroTimer';
+import { TurntableSessionResult } from './components/TurntableTimer';
 
 // Electron 환경 감지
 const isElectronApp = !!(window as any).electronAPI?.isElectron;
@@ -45,19 +46,76 @@ const App: React.FC = () => {
     const saved = localStorage.getItem('core_tab_reminder_interval');
     return saved ? parseInt(saved, 10) : 0; 
   });
+  const [isCompactMode, setIsCompactMode] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'done' | 'error'>('idle');
   
   const lastNotifiedIndexRef = useRef<number>(0);
   const lastSyncRef = useRef<number>(0);
-  const [rightTab, setRightTab] = useState<'energy' | 'crew'>('energy');
-  const [currentView, setCurrentView] = useState<'home' | 'tabboard'>('home');
 
-  // Firebase Auth AuthState Listener
+  // ── 에너지 시스템 상태 (이벤트 기반 고정 지급) ──────────
+  const [todayEnergy, setTodayEnergy] = useState<TodayEnergy>(loadTodayEnergy);
+  const [monthlyEnergy, setMonthlyEnergy] = useState<MonthlyEnergy>(loadMonthlyEnergy);
+
+  // ── 삭제된 태스크의 workLogs 보존 (생산가치 유지) ────────
+  const [archivedWorkLogs, setArchivedWorkLogs] = useState<WorkLog[]>(() => {
+    try {
+      const saved = localStorage.getItem('core_tab_archived_logs');
+      return saved ? JSON.parse(saved) : [];
+    } catch { return []; }
+  });
+  const [currentView, setCurrentView] = useState<'home' | 'tabboard' | 'crew'>('home');
+
+  // Firebase Auth AuthState Listener + 클라우드 데이터 복원
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
+
+      if (currentUser) {
+        // 로그인 시 클라우드에서 데이터 복원 시도
+        setIsSyncing(true);
+        setSyncStatus('syncing');
+        try {
+          const restored = await restoreFromCloud(currentUser.uid);
+          if (restored) {
+            // 클라우드가 더 최신 → 로컬 상태 교체
+            if (restored.tasks.length > 0) setTasks(restored.tasks);
+            if (restored.categories.length > 0) setCategories(restored.categories);
+            if (restored.todayEnergy.date) setTodayEnergy(restored.todayEnergy);
+            if (restored.monthlyEnergy.month) setMonthlyEnergy(restored.monthlyEnergy);
+            if (restored.archivedWorkLogs.length > 0) setArchivedWorkLogs(restored.archivedWorkLogs);
+            // TabBoard는 localStorage에 이미 복원됨 → 페이지 새로고침 시 적용
+            console.log('[Sync] 클라우드 데이터 복원 완료');
+          } else {
+            // 로컬이 더 최신이거나 클라우드 데이터 없음 → 로컬 데이터를 클라우드에 업로드
+            await uploadLocalToCloud(currentUser.uid, {
+              tasks,
+              categories,
+              todayEnergy,
+              monthlyEnergy,
+              archivedWorkLogs,
+            });
+            console.log('[Sync] 로컬 데이터 → 클라우드 업로드 완료');
+          }
+          setSyncStatus('done');
+        } catch (err) {
+          console.error('[Sync] 복원 실패:', err);
+          setSyncStatus('error');
+        } finally {
+          setIsSyncing(false);
+          // 3초 후 상태 표시 숨기기
+          setTimeout(() => setSyncStatus('idle'), 3000);
+        }
+      }
     });
     return () => unsubscribe();
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── 클라우드 자동 동기화 (5초 디바운스) ──────────────────────
+  useSyncToCloud(
+    user?.uid ?? null,
+    { tasks, categories, todayEnergy, monthlyEnergy, archivedWorkLogs }
+  );
 
   // Dark Mode
   const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
@@ -75,6 +133,11 @@ const App: React.FC = () => {
       localStorage.setItem('core_tab_tasks', JSON.stringify(tasks));
     }, 300);
   }, [tasks]);
+
+  // Persist ArchivedWorkLogs to LocalStorage
+  useEffect(() => {
+    localStorage.setItem('core_tab_archived_logs', JSON.stringify(archivedWorkLogs));
+  }, [archivedWorkLogs]);
 
   // 포커스 ID 동기화 & 트레이 업데이트 (activeTask 변경 시만)
   useEffect(() => {
@@ -99,26 +162,22 @@ const App: React.FC = () => {
     localStorage.setItem('core_tab_reminder_interval', reminderInterval.toString());
   }, [reminderInterval]);
 
-  // Firebase 리더보드 동기화 (단일 통합 로직)
-  // - 비활성 시: tasks 변경 후 60초 디바운스
-  // - 집중 중: 90초마다 주기적 동기화
-  const firebaseSyncRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Firebase 리더보드 동기화 — 오늘 총 생산 가치 (시간 기반 + 이벤트 합산)
+  // tasks / archivedWorkLogs / todayEnergy 변경 시 재계산
   useEffect(() => {
     if (!user) return;
-    if (firebaseSyncRef.current) clearTimeout(firebaseSyncRef.current);
-    const delay = activeTask ? 90000 : 60000;
-    firebaseSyncRef.current = setTimeout(() => {
-      const todayEnergy = calculateTodayEnergy(tasks);
-      setDoc(doc(db, 'leaderboard', user.uid), {
-        uid: user.uid,
-        displayName: user.displayName || '익명 크루',
-        photoURL: user.photoURL || '',
-        todayEnergy,
-        lastUpdated: serverTimestamp()
-      }, { merge: true }).catch(() => {});
-    }, delay);
-    return () => { if (firebaseSyncRef.current) clearTimeout(firebaseSyncRef.current); };
-  }, [tasks, user, activeTask]); // eslint-disable-line react-hooks/exhaustive-deps
+    const todayTimeMoney = calculateTodayTimeMoney(tasks, archivedWorkLogs);
+    const totalValue = todayTimeMoney + todayEnergy.totalEnergy;
+    if (totalValue === 0) return;
+    setDoc(doc(db, 'leaderboard', user.uid), {
+      uid: user.uid,
+      displayName: user.displayName || '익명 크루',
+      photoURL: user.photoURL || '',
+      todayEnergy: totalValue,
+      completedSessions: todayEnergy.completedSessions,
+      lastUpdated: serverTimestamp()
+    }, { merge: true }).catch(() => {});
+  }, [todayEnergy, tasks, archivedWorkLogs, user]);
 
   // Listen for Tray "Turn Off" commands
   useEffect(() => {
@@ -142,13 +201,22 @@ const App: React.FC = () => {
             }));
             
             // Notification
-            if (Notification.permission === 'granted') {
+            if (reminderInterval > 0 && Notification.permission === 'granted') {
                 new Notification("Core Tab", {
                     body: "트레이 메뉴에서 코어를 무사히 껐습니다.",
                     icon: "/logo.png"
                 });
             }
         });
+    }
+  }, []);
+
+  // Listen for Compact Mode toggle from Tray
+  useEffect(() => {
+    if ((window as any).electronAPI?.onSetCompactMode) {
+      (window as any).electronAPI.onSetCompactMode((isCompact: boolean) => {
+        setIsCompactMode(isCompact);
+      });
     }
   }, []);
 
@@ -169,7 +237,7 @@ const App: React.FC = () => {
 
         if (currentIntervalIndex > 0 && currentIntervalIndex > lastNotifiedIndexRef.current) {
             if (Notification.permission === 'granted') {
-                new Notification('Core Tab: 리마인더 ⏰', {
+                new Notification('Core Tab: 리마인더', {
                     body: `"${activeTask.title}" 작업에 ${currentIntervalIndex * reminderInterval}분째 집중 중이시네요!`,
                     icon: '/logo.png'
                 });
@@ -300,12 +368,51 @@ const App: React.FC = () => {
         };
     }));
 
-    trackEvent('complete_task', { taskId: id });
-  }, []);
+    // 규칙 B: 할 일 완료 → +10,000W
+    const updated = addEnergy(ENERGY_REWARDS.TASK_COMPLETE, false);
+    setTodayEnergy(updated);
+    const updatedMonthly = addMonthlyEnergy(ENERGY_REWARDS.TASK_COMPLETE);
+    setMonthlyEnergy(updatedMonthly);
+
+    // Firebase Crew 리더보드 동기화 — 오늘 총 생산 가치 (시간 기반 + 이벤트)
+    if (user) {
+      const todayTimeMoney = calculateTodayTimeMoney(
+        tasks.map(t => t.id === id ? { ...t, isCompleted: true, isActive: false } : t),
+        archivedWorkLogs
+      );
+      setDoc(doc(db, 'leaderboard', user.uid), {
+        uid: user.uid,
+        displayName: user.displayName || '익명 크루',
+        photoURL: user.photoURL || '',
+        todayEnergy: todayTimeMoney + updated.totalEnergy,
+        completedSessions: updated.completedSessions,
+        lastUpdated: serverTimestamp(),
+      }, { merge: true }).catch(() => {});
+    }
+
+    // 알림
+    if (reminderInterval > 0 && Notification.permission === 'granted') {
+      try {
+        new Notification('Core Tab 할 일 완료!', {
+          body: `+${ENERGY_REWARDS.TASK_COMPLETE.toLocaleString()}W 획득!`,
+          icon: '/logo.png',
+        });
+      } catch {}
+    }
+
+    trackEvent('complete_task', { taskId: id, energy: ENERGY_REWARDS.TASK_COMPLETE });
+  }, [user]);
 
   const deleteTask = useCallback((id: string) => {
     if (confirm('정말 삭제하시겠습니까?')) {
-        setTasks(prev => prev.filter(t => t.id !== id));
+        // 삭제 전 workLogs를 보존 → 생산가치에 영향 없음
+        setTasks(prev => {
+            const target = prev.find(t => t.id === id);
+            if (target?.workLogs && target.workLogs.length > 0) {
+                setArchivedWorkLogs(logs => [...logs, ...target.workLogs!]);
+            }
+            return prev.filter(t => t.id !== id);
+        });
         trackEvent('delete_task', { taskId: id });
     }
   }, []);
@@ -360,61 +467,58 @@ const App: React.FC = () => {
     trackEvent('send_idea_to_dashboard', { from: 'tabboard' });
   }, [categories]);
 
-  // [Step 3 - 포모도로 완료 핸들러]
-  // SRP: 알림 발송 / 태스크 누적시간 반영 / IPC 트레이 업데이트 / Firebase 즉시 동기화
-  const handlePomodoroSessionComplete = useCallback((result: PomodoroSessionResult) => {
-    const { sessionType, duration } = result;
+  // ── 턴테이블 세션 완료 핸들러 (규칙 A: +1,000₩) ─────────
+  const handleSessionComplete = useCallback((result: TurntableSessionResult) => {
+    const { duration } = result;
 
-    // 1) 네이티브 알림 발송 (Notification API)
-    if (Notification.permission === 'granted') {
-      const messages: Record<string, { title: string; body: string }> = {
-        work:       { title: 'Core Tab 🍅 집중 완료!',    body: `${Math.round(duration / 60)}분 집중했어요. 잠깐 쉬어가세요!` },
-        shortBreak: { title: 'Core Tab ☕ 휴식 끝!',      body: '다시 집중할 준비가 됐나요?' },
-        longBreak:  { title: 'Core Tab 🛌 긴 휴식 끝!',   body: '새로운 사이클을 시작해볼까요?' },
+    // 1) 에너지 지급: 세션 완수 +1,000₩
+    const updated = addEnergy(ENERGY_REWARDS.SESSION_COMPLETE, true);
+    setTodayEnergy(updated);
+    const updatedMonthly = addMonthlyEnergy(ENERGY_REWARDS.SESSION_COMPLETE);
+    setMonthlyEnergy(updatedMonthly);
+
+    // 2) 활성 태스크에 작업 시간 기록 (기록용)
+    const now = Date.now();
+    setTasks(prev => prev.map(t => {
+      if (!t.isActive) return t;
+      const newLog = { startedAt: now - duration * 1000, duration };
+      return {
+        ...t,
+        totalTime: t.totalTime + duration,
+        workLogs: [...(t.workLogs || []), newLog],
       };
-      const msg = messages[sessionType];
-      if (msg) {
-        try {
-          new Notification(msg.title, { body: msg.body, icon: '/logo.png' });
-        } catch (err) {
-          console.error('[Pomodoro] Notification error:', err);
-        }
-      }
+    }));
+
+    // 3) 네이티브 알림
+    if (reminderInterval > 0 && Notification.permission === 'granted') {
+      try {
+        new Notification('Core Tab 세션 완료!', {
+          body: `${Math.round(duration / 60)}분 집중 완료! +${ENERGY_REWARDS.SESSION_COMPLETE.toLocaleString()}W 획득`,
+          icon: '/logo.png',
+        });
+      } catch {}
     }
 
-    // 2) work 세션 완료 시: 활성 태스크에 누적 시간 + workLog 추가
-    if (sessionType === 'work' && duration > 0) {
-      const now = Date.now();
-      setTasks(prev => prev.map(t => {
-        if (!t.isActive) return t;
-        const newLog = { startedAt: now - duration * 1000, duration };
-        return {
-          ...t,
-          totalTime: t.totalTime + duration,
-          workLogs: [...(t.workLogs || []), newLog],
-        };
-      }));
-
-      // 3) [Step 3 - Firebase] 포모도로 완료 시 Crew 리더보드 즉시 동기화
-      if (user) {
-        const todayEnergy = calculateTodayEnergy(tasks) + duration; // 방금 추가분 포함
-        setDoc(doc(db, 'leaderboard', user.uid), {
-          uid: user.uid,
-          displayName: user.displayName || '익명 크루',
-          photoURL: user.photoURL || '',
-          todayEnergy,
-          lastUpdated: serverTimestamp(),
-        }, { merge: true }).catch(err => console.error('[Pomodoro] Firebase sync error:', err));
-      }
+    // 4) Firebase Crew 리더보드 즉시 동기화 — 오늘 총 생산 가치 (시간 기반 + 이벤트)
+    if (user) {
+      const todayTimeMoney = calculateTodayTimeMoney(tasks, archivedWorkLogs);
+      setDoc(doc(db, 'leaderboard', user.uid), {
+        uid: user.uid,
+        displayName: user.displayName || '익명 크루',
+        photoURL: user.photoURL || '',
+        todayEnergy: todayTimeMoney + updated.totalEnergy,
+        completedSessions: updated.completedSessions,
+        lastUpdated: serverTimestamp(),
+      }, { merge: true }).catch(() => {});
     }
 
-    // 4) [Step 2 - IPC] 트레이 포모도로 상태 초기화 (세션 전환 완료 알림)
+    // 5) 트레이 상태 초기화
     if ((window as any).electronAPI?.syncPomodoroState) {
       (window as any).electronAPI.syncPomodoroState(null);
     }
 
-    trackEvent('pomodoro_session_complete', { sessionType, duration });
-  }, [user, tasks]);
+    trackEvent('session_complete', { duration, energy: ENERGY_REWARDS.SESSION_COMPLETE });
+  }, [user]);
 
   // 상위 태스크 메모이제이션 (tasks가 실제로 바뀔 때만 재계산)
   const topTasks = useMemo(() => {
@@ -430,11 +534,36 @@ const App: React.FC = () => {
     return active;
   }, [tasks]);
 
+  // 월별 이벤트 보상 = monthlyEnergy 직접 사용 (today >= monthly 는 loadMonthlyEnergy에서 보장)
+  const monthlyEventRewards = monthlyEnergy.totalEnergy;
+
   const isEmptyState = tasks.length === 0;
 
   return (
     <div className={isDarkMode ? 'dark' : ''}>
-      {currentView === 'tabboard' ? (
+      {currentView === 'crew' ? (
+        <div className="w-screen h-screen absolute inset-0 z-50 bg-[#F4F4F5] dark:bg-[#18181B] text-zinc-900 dark:text-zinc-100 overflow-y-auto">
+            <button
+                onClick={() => setIsSidebarOpen(true)}
+                className="fixed top-4 left-4 z-[60] p-3 rounded-xl bg-white/70 dark:bg-zinc-800/70 border border-zinc-200 dark:border-zinc-700 text-zinc-900 dark:text-white shadow-xl hover:bg-white dark:hover:bg-zinc-700 transition-colors backdrop-blur-md"
+                title="메뉴"
+            >
+                <MenuIcon size={24} />
+            </button>
+            <div className="max-w-2xl mx-auto px-4 pt-20 pb-10">
+                <CrewLeaderboard user={user} />
+            </div>
+            <Sidebar
+                isOpen={isSidebarOpen}
+                onClose={() => setIsSidebarOpen(false)}
+                reminderInterval={reminderInterval}
+                setReminderInterval={setReminderInterval}
+                user={user}
+                currentView={currentView}
+                setCurrentView={setCurrentView}
+            />
+        </div>
+      ) : currentView === 'tabboard' ? (
         <div className="w-screen h-screen absolute inset-0 z-50 bg-[#F4F4F5] dark:bg-[#18181B] text-zinc-900 dark:text-zinc-100 overflow-hidden">
             <button 
                 onClick={() => setIsSidebarOpen(true)}
@@ -476,7 +605,18 @@ const App: React.FC = () => {
                 </button>
                 <div>
                     <h1 className="text-xl md:text-3xl font-black tracking-tighter text-zinc-900 dark:text-white leading-none">CORE TAB</h1>
-                    <p className="text-zinc-600 dark:text-zinc-400 font-bold text-[10px] md:text-xs mt-0.5 md:mt-1 tracking-wide">Priority Focus System</p>
+                    <div className="flex items-center gap-1.5 mt-0.5 md:mt-1">
+                        <p className="text-zinc-600 dark:text-zinc-400 font-bold text-[10px] md:text-xs tracking-wide">Priority Focus System</p>
+                        {user && syncStatus !== 'idle' && (
+                            <span className={`text-[9px] md:text-[10px] font-semibold px-1.5 py-0.5 rounded-full transition-all duration-300 ${
+                                syncStatus === 'syncing' ? 'bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 animate-pulse' :
+                                syncStatus === 'done' ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400' :
+                                'bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400'
+                            }`}>
+                                {syncStatus === 'syncing' ? '☁️ 동기화 중...' : syncStatus === 'done' ? '✓ 동기화 완료' : '⚠ 동기화 오류'}
+                            </span>
+                        )}
+                    </div>
                 </div>
             </div>
             
@@ -524,7 +664,7 @@ const App: React.FC = () => {
                         onComplete={task ? completeTask : undefined}
                         onAdd={openAddModal}
                         onEdit={task ? openEditModal : undefined}
-                        onPomodoroSessionComplete={handlePomodoroSessionComplete}
+                        onSessionComplete={handleSessionComplete}
                         isActive={isActive}
                         isDimmed={isDimmed}
                         />
@@ -540,17 +680,13 @@ const App: React.FC = () => {
                         onEdit={openEditModal}
                     />
                     <div className="relative w-full">
-                        {/* 뷰 전환 토글을 상단 헤더 메뉴바로 이동시켰음 (UX 개선 및 레이아웃 오차 해결) */}
-                        <div className="hidden lg:flex absolute -top-[52px] right-2 md:right-0 z-10 bg-zinc-200/50 dark:bg-zinc-800/50 p-1.5 rounded-2xl w-fit backdrop-blur-md">
-                            <button onClick={() => setRightTab('energy')} className={`px-4 md:px-6 py-2 font-bold rounded-xl text-xs md:text-sm transition-all focus:outline-none ${rightTab === 'energy' ? 'bg-white dark:bg-zinc-700 text-zinc-900 dark:text-white shadow-md' : 'text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300'}`}>내 에너지 분석</button>
-                            <button onClick={() => setRightTab('crew')} className={`px-4 md:px-6 py-2 font-bold rounded-xl text-xs md:text-sm transition-all focus:outline-none flex items-center gap-1 ${rightTab === 'crew' ? 'bg-white dark:bg-zinc-700 text-zinc-900 dark:text-white shadow-md' : 'text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-300'}`}>마이 크루</button>
-                        </div>
-
-                        {rightTab === 'energy' ? (
-                            <EnergyStats tasks={tasks} onOpenBill={() => setIsBillModalOpen(true)} />
-                        ) : (
-                            <CrewLeaderboard user={user} />
-                        )}
+                        <EnergyStats
+                            tasks={tasks}
+                            onOpenBill={() => setIsBillModalOpen(true)}
+                            todayEnergy={todayEnergy}
+                            archivedWorkLogs={archivedWorkLogs}
+                            monthlyEventRewards={monthlyEventRewards}
+                        />
                     </div>
                 </section>
             )}
@@ -593,6 +729,31 @@ const App: React.FC = () => {
         />
 
         {!isElectronApp && <InstallPrompt />}
+        </div>
+      )}
+
+      {/* ── Compact Mode View ──────────────────────────────────── */}
+      {isCompactMode && activeTask && (
+        <div className="fixed inset-0 z-[100] bg-zinc-900/90 backdrop-blur-2xl flex items-center justify-center p-6">
+          <div className="w-full max-w-sm relative">
+             <button 
+                onClick={() => setIsCompactMode(false)}
+                className="absolute -top-12 right-0 p-2 text-zinc-400 hover:text-white transition-colors"
+                title="전체 화면으로 보기"
+              >
+                전체 화면으로 돌아가기
+              </button>
+              <MultitapCard
+                task={activeTask}
+                onToggle={toggleFocus}
+                onComplete={completeTask}
+                onAdd={openAddModal}
+                onEdit={openEditModal}
+                onSessionComplete={handleSessionComplete}
+                isActive={true}
+                isDimmed={false}
+              />
+          </div>
         </div>
       )}
     </div>

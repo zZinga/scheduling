@@ -38,6 +38,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
+      backgroundThrottling: false, // 창 숨김/최소화 시에도 타이머 정확도 유지
     },
   });
 
@@ -150,40 +151,39 @@ function updateTrayMenu() {
   const contextMenu = Menu.buildFromTemplate(menuItems);
   tray.setContextMenu(contextMenu);
 
-  // 상단바 텍스트 변경 (macOS 전용)
+  // 상단바 텍스트 — macOS 전용 (Windows는 setTitle 미지원)
   if (process.platform === 'darwin') {
-    if (currentActiveTask) {
-      const title = ` CORE: ${currentActiveTask.title.substring(0, 8)}${currentActiveTask.title.length > 8 ? '...' : ''}`;
-      tray.setTitle(title);
-      console.log(`[Tray] Title Updated: ${title}`);
-    } else {
-      tray.setTitle(' 🎯 Core Tab');
-      console.log('[Tray] Title Updated: Default');
+    if (!currentActiveTask) {
+      tray.setTitle('');
     }
   }
 }
 
 function createTray() {
   console.log('[Tray] Initializing Tray...');
-  const iconPath = path.join(__dirname, 'tray-iconTemplate.png');
+  const isMac = process.platform === 'darwin';
+  const iconPath = path.join(__dirname, 'tray-character.png');
+  const fallbackPath = path.join(__dirname, 'tray-iconTemplate.png');
   let trayIcon;
-  
+
+  const traySize = isMac ? 18 : 16;
+
   if (fs.existsSync(iconPath)) {
     console.log(`[Tray] Icon found at: ${iconPath}`);
     trayIcon = nativeImage.createFromPath(iconPath);
+    trayIcon = trayIcon.resize({ width: traySize, height: traySize });
+  } else if (fs.existsSync(fallbackPath)) {
+    trayIcon = nativeImage.createFromPath(fallbackPath);
+    if (isMac) trayIcon.setTemplateImage(true);
   } else {
     console.warn('[Tray] Icon not found! using empty image');
     trayIcon = nativeImage.createEmpty();
   }
-  
-  trayIcon.setTemplateImage(true);
-  
+
   try {
     tray = new Tray(trayIcon);
     tray.setToolTip('Core Tab - Priority Focus System');
-    if (process.platform === 'darwin') {
-      tray.setTitle(' 🎯 Core Tab');
-    }
+    if (isMac) tray.setTitle('');
 
     // 트레이 클릭 시 창 토글 (Windows/Linux)
     tray.on('click', (_event, bounds) => {
@@ -200,11 +200,21 @@ function createTray() {
 
 ipcMain.on('sync-task-state', (_event, activeTask) => {
   currentActiveTask = activeTask;
+  if (!activeTask && tray) {
+    if (process.platform === 'darwin') {
+      tray.setTitle('');
+    }
+    tray.setToolTip('Core Tab - Priority Focus System');
+  }
   updateTrayMenu();
 });
 
 ipcMain.on('open-notification-settings', () => {
-  shell.openExternal('x-apple.systempreferences:com.apple.preference.notifications');
+  if (process.platform === 'darwin') {
+    shell.openExternal('x-apple.systempreferences:com.apple.preference.notifications');
+  } else if (process.platform === 'win32') {
+    shell.openExternal('ms-settings:notifications');
+  }
 });
 
 // [Step 2 - IPC] 포모도로 상태 수신 → 트레이 타이틀 반영
@@ -213,16 +223,30 @@ ipcMain.on('sync-pomodoro-state', (_event, data) => {
   try {
     if (!data) {
       updateTrayMenu();
+      tray.setToolTip('Core Tab - Priority Focus System');
       return;
     }
+    const { sessionType, round } = data;
+    const labels = { work: '🍅', shortBreak: '☕', longBreak: '🛌' };
+    const label = labels[sessionType] || '🍅';
     if (process.platform === 'darwin') {
-      const { sessionType, round } = data;
-      const labels = { work: '🍅 집중', shortBreak: '☕ 휴식', longBreak: '🛌 긴 휴식' };
-      const label = labels[sessionType] || '🍅';
-      tray.setTitle(` ${label} ${round ? `(${round}R)` : ''}`);
+      tray.setTitle(` ${label}${round ? ` ${round}R` : ''}`);
+    } else {
+      tray.setToolTip(`Core Tab: ${label}${round ? ` ${round}R` : ''}`);
     }
   } catch (err) {
     console.error('[Pomodoro] tray sync error:', err);
+  }
+});
+
+// [New] 실시간 카운트다운 수신 → 트레이 타이틀 업데이트
+ipcMain.on('sync-countdown', (event, timeStr) => {
+  if (tray) {
+    if (process.platform === 'darwin') {
+      tray.setTitle(` ${timeStr}`);
+    } else {
+      tray.setToolTip(`Core Tab: ${timeStr}`);
+    }
   }
 });
 
@@ -239,6 +263,14 @@ function toggleWindow(bounds) {
     const y = bounds.y + bounds.height + 4;
 
     mainWindow.setPosition(x, y, false);
+    
+    // 트레이 클릭으로 열릴 때, 활성 작업이 있으면 '컴팩트 모드' 신호 전송
+    if (currentActiveTask) {
+      mainWindow.webContents.send('set-compact-mode', true);
+    } else {
+      mainWindow.webContents.send('set-compact-mode', false);
+    }
+
     mainWindow.show();
     mainWindow.focus();
   }

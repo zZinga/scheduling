@@ -21,6 +21,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // sessionType: 'work' | 'shortBreak' | 'longBreak' | null (null = 포모도로 종료)
   syncPomodoroState: (data) => ipcRenderer.send('sync-pomodoro-state', data),
   
+  // [New] 타이머 실시간 카운트다운을 트레이 타이틀에 동기화
+  syncCountdown: (timeStr) => ipcRenderer.send('sync-countdown', timeStr),
+
+  // [New] 메인 프로세스에서 컴팩트 모드(타이머만 보기)를 트리거할 때 수신
+  onSetCompactMode: (callback) => {
+    ipcRenderer.removeAllListeners('set-compact-mode');
+    ipcRenderer.on('set-compact-mode', (_event, value) => callback(value));
+  },
+
   // Electron 환경 감지용
   isElectron: true,
   

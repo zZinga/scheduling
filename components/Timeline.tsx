@@ -1,5 +1,5 @@
 
-import React from 'react';
+import React, { useRef, useCallback } from 'react';
 import { Task } from '../types';
 import { addDays, parseLocalDate } from '../utils';
 import { motion } from 'framer-motion';
@@ -11,6 +11,37 @@ interface TimelineProps {
 export const Timeline: React.FC<TimelineProps> = ({ tasks }) => {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
+
+  // ── 드래그 스크롤 ────────────────────────────────────────
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const dragState = useRef({ isDragging: false, startX: 0, scrollLeft: 0 });
+
+  const onDragStart = useCallback((e: React.PointerEvent) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    dragState.current = { isDragging: true, startX: e.clientX, scrollLeft: el.scrollLeft };
+    el.setPointerCapture(e.pointerId);
+    el.style.cursor = 'grabbing';
+    el.style.userSelect = 'none';
+  }, []);
+
+  const onDragMove = useCallback((e: React.PointerEvent) => {
+    if (!dragState.current.isDragging) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const dx = e.clientX - dragState.current.startX;
+    el.scrollLeft = dragState.current.scrollLeft - dx;
+  }, []);
+
+  const onDragEnd = useCallback((e: React.PointerEvent) => {
+    if (!dragState.current.isDragging) return;
+    dragState.current.isDragging = false;
+    const el = scrollRef.current;
+    if (!el) return;
+    el.releasePointerCapture(e.pointerId);
+    el.style.cursor = 'grab';
+    el.style.userSelect = '';
+  }, []);
   
   const days = Array.from({ length: 14 }, (_, i) => addDays(today, i));
   const TOTAL_DAYS = 14;
@@ -41,7 +72,15 @@ export const Timeline: React.FC<TimelineProps> = ({ tasks }) => {
             </div>
 
             {/* Scrollable Timeline Area */}
-            <div className="flex-1 overflow-x-auto relative w-full pb-2">
+            <div
+              ref={scrollRef}
+              className="flex-1 overflow-x-auto relative w-full pb-2 select-none"
+              style={{ cursor: 'grab' }}
+              onPointerDown={onDragStart}
+              onPointerMove={onDragMove}
+              onPointerUp={onDragEnd}
+              onPointerLeave={onDragEnd}
+            >
                 <div className="min-w-[700px] md:min-w-[900px] h-full relative flex flex-col">
                     
                     {/* 1. Date Header */}

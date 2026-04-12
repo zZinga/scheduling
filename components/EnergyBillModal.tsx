@@ -120,7 +120,7 @@ export const EnergyBillModal: React.FC<EnergyBillModalProps> = ({ isOpen, onClos
                     <div className="bg-zinc-50 dark:bg-zinc-900 border-2 border-dashed border-zinc-200 dark:border-zinc-800 rounded-2xl p-6 mb-8 text-center">
                         <span className="text-xs font-bold text-zinc-400 uppercase tracking-widest">Total Value</span>
                         <div className="text-4xl font-black text-zinc-900 dark:text-white mt-2 font-mono">
-                            ₩{totalCost.toLocaleString()}
+                            {totalCost.toLocaleString()}W
                         </div>
                         <div className="text-xl font-bold text-zinc-500 mt-2">
                             {formatTime(totalMonthlySeconds)}
@@ -140,7 +140,7 @@ export const EnergyBillModal: React.FC<EnergyBillModalProps> = ({ isOpen, onClos
                                     <div key={cat.name}>
                                         <div className="flex justify-between text-sm font-bold mb-1 text-zinc-800 dark:text-zinc-200">
                                             <span>{cat.name}</span>
-                                            <span>₩{Math.floor(cat.cost).toLocaleString()}</span>
+                                            <span>{Math.floor(cat.cost).toLocaleString()}W</span>
                                         </div>
                                         <div className="w-full h-2 bg-zinc-100 dark:bg-zinc-800 rounded-full overflow-hidden">
                                             <div 
@@ -237,7 +237,7 @@ export const EnergyBillModal: React.FC<EnergyBillModalProps> = ({ isOpen, onClos
                                     {hasData && (
                                         <div className="flex flex-col items-end gap-0.5 md:gap-1">
                                             <span className="text-[10px] md:text-xs font-black text-orange-500">
-                                                ₩{Math.floor(stats.cost).toLocaleString()}
+                                                {Math.floor(stats.cost).toLocaleString()}W
                                             </span>
                                             <span className="text-[10px] md:text-xs font-mono font-bold text-zinc-500 dark:text-zinc-400">
                                                 {formatTime(stats.seconds)}

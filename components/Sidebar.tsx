@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Bell, BellOff, LogOut, LayoutDashboard, Share2, ChevronDown, ChevronRight, Search, FileText } from 'lucide-react';
+import { X, Bell, BellOff, LogOut, LayoutDashboard, Share2, ChevronDown, ChevronRight, Search, Users } from 'lucide-react';
 import { auth, googleProvider } from '../firebase';
 import { signInWithPopup, signOut, User } from 'firebase/auth';
 
@@ -10,8 +10,8 @@ interface SidebarProps {
   reminderInterval: number;
   setReminderInterval: (val: number) => void;
   user: User | null;
-  currentView?: 'home' | 'tabboard';
-  setCurrentView?: (v: 'home' | 'tabboard') => void;
+  currentView?: 'home' | 'tabboard' | 'crew';
+  setCurrentView?: (v: 'home' | 'tabboard' | 'crew') => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -70,12 +70,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   };
 
-  const notifOptions = [
-    { label: '끄기', value: 0 },
-    { label: '30분마다', value: 30 },
-    { label: '1시간마다', value: 60 },
-    { label: '2시간마다', value: 120 },
-  ];
+  const isNotificationOn = reminderInterval > 0;
+
+  const toggleNotifications = () => {
+    if (!isNotificationOn) {
+      if (Notification.permission !== 'granted') {
+        setPendingInterval(30); // Default to 30min when turning on
+        setShowNotifPopup(true);
+      } else {
+        setReminderInterval(30);
+      }
+    } else {
+      setReminderInterval(0);
+    }
+  };
 
   return (
     <AnimatePresence>
@@ -140,7 +148,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     }`}
                   >
                     <LayoutDashboard size={16} className="shrink-0" />
-                    <span className="flex-1 text-left">Dashboard</span>
+                    <span className="flex-1 text-left">대시보드</span>
                   </button>
 
                   <button
@@ -154,68 +162,46 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <Share2 size={16} className="shrink-0" />
                     <span className="flex-1 text-left">탭 보드</span>
                   </button>
+
+                  <button
+                    onClick={() => { setCurrentView('crew'); onClose(); }}
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium transition-all ${
+                      currentView === 'crew'
+                        ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-white'
+                        : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-800/60 hover:text-zinc-900 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    <Users size={16} className="shrink-0" />
+                    <span className="flex-1 text-left">마이 크루</span>
+                  </button>
                 </div>
               )}
 
               <div className="mx-3 my-2 border-t border-zinc-100 dark:border-zinc-800" />
 
-              {/* Notifications (collapsible) */}
               <div className="px-2">
                 <button
-                  onClick={() => setNotifExpanded(!notifExpanded)}
-                  className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-800/60 hover:text-zinc-900 dark:hover:text-zinc-200 transition-all"
+                  onClick={toggleNotifications}
+                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-[14px] font-bold transition-all ${
+                    isNotificationOn
+                      ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-500/20'
+                      : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-500 border border-transparent'
+                  }`}
                 >
-                  <Bell size={16} className="shrink-0" />
-                  <span className="flex-1 text-left">알림 설정</span>
-                  {notifExpanded
-                    ? <ChevronDown size={14} className="shrink-0 text-zinc-400" />
-                    : <ChevronRight size={14} className="shrink-0 text-zinc-400" />
-                  }
-                </button>
-
-                <AnimatePresence initial={false}>
-                  {notifExpanded && (
-                    <motion.div
-                      key="notif-options"
-                      initial={{ height: 0, opacity: 0 }}
-                      animate={{ height: 'auto', opacity: 1 }}
-                      exit={{ height: 0, opacity: 0 }}
-                      transition={{ duration: 0.18 }}
-                      className="overflow-hidden"
-                    >
-                      <div className="pl-3 pt-0.5 pb-1 flex flex-col gap-0.5">
-                        {notifOptions.map((opt) => {
-                          const isSelected = reminderInterval === opt.value;
-                          return (
-                            <button
-                              key={opt.value}
-                              onClick={() => handleIntervalChange(opt.value)}
-                              className={`flex items-center gap-3 px-3 py-1.5 text-[13px] rounded-lg transition-all text-left ${
-                                isSelected
-                                  ? 'text-blue-600 dark:text-blue-400 font-semibold bg-blue-50 dark:bg-blue-500/10'
-                                  : 'text-zinc-500 dark:text-zinc-500 hover:bg-zinc-50 dark:hover:bg-zinc-800/60 hover:text-zinc-700 dark:hover:text-zinc-300'
-                              }`}
-                            >
-                              {opt.value === 0
-                                ? <BellOff size={14} className="shrink-0" />
-                                : <Bell size={14} className="shrink-0" />
-                              }
-                              {opt.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-
-              <div className="px-2 mt-1">
-                <button className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-800/60 hover:text-zinc-900 dark:hover:text-zinc-200 transition-all">
-                  <FileText size={16} className="shrink-0" />
-                  <span className="flex-1 text-left">Documentation</span>
+                  <div className="flex items-center gap-3">
+                    {isNotificationOn ? <Bell size={18} fill="currentColor" /> : <BellOff size={18} />}
+                    <span>알림 설정</span>
+                  </div>
+                  <div className={`px-2 py-1 rounded-lg text-[11px] uppercase tracking-wider ${
+                    isNotificationOn 
+                      ? 'bg-blue-600 text-white' 
+                      : 'bg-zinc-200 dark:bg-zinc-700 text-zinc-500'
+                  }`}>
+                    {isNotificationOn ? 'ON' : 'OFF'}
+                  </div>
                 </button>
               </div>
+
             </div>
 
             {/* Footer: User Profile */}

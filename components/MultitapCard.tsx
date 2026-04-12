@@ -1,11 +1,10 @@
 
-import React, { useState, useMemo } from 'react';
+import React, { useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Task } from '../types';
 import { Zap, Clock, CheckCircle2, Plus, Pencil } from 'lucide-react';
 import { calculatePriorityScore } from '../utils';
-import { Timer } from './Timer';
-import { PomodoroTimer, PomodoroSessionResult } from './PomodoroTimer';
+import { TurntableTimer, TurntableSessionResult } from './TurntableTimer';
 
 interface MultitapCardProps {
   task?: Task;
@@ -13,17 +12,15 @@ interface MultitapCardProps {
   onComplete?: (id: string) => void;
   onAdd?: () => void;
   onEdit?: (task: Task) => void;
-  onPomodoroSessionComplete?: (result: PomodoroSessionResult) => void;
+  onSessionComplete?: (result: TurntableSessionResult) => void;
   isActive?: boolean;
   disabled?: boolean;
   isDimmed?: boolean;
 }
 
-export const MultitapCard: React.FC<MultitapCardProps> = ({ task, onToggle, onComplete, onAdd, onEdit, onPomodoroSessionComplete, isActive = false, disabled, isDimmed = false }) => {
+export const MultitapCard: React.FC<MultitapCardProps> = ({ task, onToggle, onComplete, onAdd, onEdit, onSessionComplete, isActive = false, disabled, isDimmed = false }) => {
   const isEmpty = !task;
-  // [Step 1 - UI] 포모도로 모드 토글 (카드 단위 로컬 상태)
-  const [isPomodoroMode, setIsPomodoroMode] = useState(false);
-  // 우선순위 점수 메모이제이션 (렌더마다 재계산 방지)
+  // 우선순위 점수 메모이제이션
   const score = useMemo(() =>
     task ? calculatePriorityScore(task.impact, task.urgency, task.effort, task.dueDate, task.isDomino, task.isBlocked) : 0,
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -91,32 +88,12 @@ export const MultitapCard: React.FC<MultitapCardProps> = ({ task, onToggle, onCo
                             {task.title}
                         </h3>
 
-                        {/* 타이머 영역: 일반 타이머 ↔ 포모도로 전환 */}
-                        <div className="mb-3 md:mb-6 flex flex-col items-center mt-auto w-full relative">
-                          {/* 포모도로 모드 토글 버튼 (isActive일 때만 표시) */}
-                          {isActive && (
-                            <button
-                              onClick={(e) => { e.stopPropagation(); setIsPomodoroMode(m => !m); }}
-                              className={`absolute -top-1 left-0 text-[10px] font-bold px-2 py-0.5 rounded-full transition-colors ${
-                                isPomodoroMode
-                                  ? 'bg-orange-100 dark:bg-orange-900/30 text-orange-600 dark:text-orange-400'
-                                  : 'text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
-                              }`}
-                              title="포모도로 타이머 전환"
-                            >
-                              🍅 {isPomodoroMode ? 'ON' : ''}
-                            </button>
-                          )}
-
-                          {/* 포모도로 모드: PomodoroTimer / 일반 모드: 기존 Timer */}
-                          {isPomodoroMode && isActive ? (
-                            <PomodoroTimer
-                              isTaskActive={isActive}
-                              onSessionComplete={(result) => onPomodoroSessionComplete?.(result)}
-                            />
-                          ) : (
-                            <Timer task={task} isActive={isActive} />
-                          )}
+                        {/* 턴테이블 타이머 */}
+                        <div className="mb-3 md:mb-6 flex flex-col items-center mt-auto w-full">
+                          <TurntableTimer
+                            isTaskActive={isActive}
+                            onSessionComplete={(result) => onSessionComplete?.(result)}
+                          />
                         </div>
 
                         {/* Metadata Tags: Compact Vertical Stack or Wrap */}

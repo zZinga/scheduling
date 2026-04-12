@@ -1,15 +1,15 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { doc, getDoc, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
-import { formatTime } from '../utils';
-import { Trophy, Flame, Crown, UserPlus, Copy, Check, X, Users } from 'lucide-react';
+import { Trophy, Flame, Crown, UserPlus, Copy, Check, X, Users, Disc3 } from 'lucide-react';
 import { User } from 'firebase/auth';
 
 interface CrewMember {
   uid: string;
   displayName: string;
   photoURL: string;
-  todayEnergy: number;
+  todayEnergy: number;       // 오늘 총 에너지 (W)
+  completedSessions?: number; // 오늘 완료 세션 수 (💿)
 }
 
 interface CrewLeaderboardProps {
@@ -238,11 +238,18 @@ export const CrewLeaderboard: React.FC<CrewLeaderboardProps> = ({ user }) => {
                   </p>
                 </div>
 
-                {/* Score + 삭제 버튼 */}
+                {/* 에너지 + 세션 수 + 삭제 버튼 */}
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className={`text-lg font-black tabular-nums ${isTop1 || isMe ? 'text-orange-500' : 'text-zinc-600 dark:text-zinc-400'}`}>
-                    {formatTime(member.todayEnergy)}
-                  </span>
+                  <div className="text-right">
+                    <span className={`text-base font-black tabular-nums block ${isTop1 || isMe ? 'text-orange-500' : 'text-zinc-600 dark:text-zinc-400'}`}>
+                      {`${member.todayEnergy.toLocaleString()}W`}
+                    </span>
+                    {(member.completedSessions ?? 0) > 0 && (
+                      <span className="text-[10px] font-bold text-zinc-400 dark:text-zinc-500 flex items-center gap-0.5 justify-end">
+                        <Disc3 size={10} /> {member.completedSessions}회
+                      </span>
+                    )}
+                  </div>
                   {!isMe && (
                     <button
                       onClick={() => removeFriend(member.uid)}
